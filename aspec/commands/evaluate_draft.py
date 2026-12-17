@@ -99,14 +99,24 @@ def load_prompts(path, tokenizer, limit, *, enable_thinking=None):
 def summarize(samples, *, require_verification=False):
     walls = [sum(r["wall_seconds"] for r in repeat) for repeat in samples]
     tokens = [sum(r["meta_info"]["completion_tokens"] for r in repeat) for repeat in samples]
-    verifies = sum(r["meta_info"].get("spec_verify_ct", 0) for repeat in samples for r in repeat)
+    repeat_verifies = [sum(r["meta_info"].get("spec_verify_ct", 0) for r in repeat)
+                       for repeat in samples]
+    verifies = sum(repeat_verifies)
     if require_verification and verifies <= 0:
         raise ValueError("Speculative decode produced no actual verifier-count evidence")
+    # Acceptance can drift between repeats even when greedy outputs are stable;
+    # report it per repeat alongside the existing per-repeat wall/token telemetry.
+    repeat_acceptance = [t / v if v else None
+                         for t, v in zip(tokens, repeat_verifies, strict=True)]
+    measured = [value for value in repeat_acceptance if value is not None]
     return {"repeat_wall_seconds": walls, "median_wall_seconds": statistics.median(walls),
             "repeat_tokens": tokens, "repeat_tokens_per_second": [t / w for t, w in zip(tokens, walls, strict=True)],
             "acceptance_length": sum(tokens) / verifies if verifies else None,
             "acceptance_convention": "SGLang completion_tokens / spec_verify_ct; includes target tokens",
-            "verify_count": verifies}
+            "verify_count": verifies,
+            "repeat_verify_counts": repeat_verifies,
+            "repeat_acceptance_lengths": repeat_acceptance,
+            "median_acceptance_length": statistics.median(measured) if measured else None}
 
 
 def speculative_token_budget(config, algorithm):
