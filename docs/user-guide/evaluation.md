@@ -79,6 +79,17 @@ position-wise conditional rate counts accepted tokens at that position over atte
 all preceding Draft tokens were accepted. `accept_rate@i` from training does not measure this.
 These names follow [DSpark](https://arxiv.org/html/2607.05147v1). Match sampling settings,
 data and token-count conventions when comparing results with another evaluator.
+The JSON summary includes `repeat_verify_counts` and `repeat_acceptance_lengths` in
+repeat order, alongside `repeat_wall_seconds`. Speculative evaluation requires a positive
+integer `spec_verify_ct` for every measured request. It fails on missing or invalid counts
+because the request's output tokens cannot be paired with verifier calls. Target-only
+runs without verifier counts report zero calls and null acceptance lengths. The pooled
+`acceptance_length` divides total completion tokens by total verifier calls.
+
+For example, two repeats with the same greedy outputs can each emit 20 tokens but take 5
+and 8 seconds. With 6 and 10 verifier calls, their lengths are 3.33 and 2.00 tokens per
+call. This shows that the slower repeat needed more verifier calls. The pooled length is 2.50.
+
 Timing is bounded serial decode, not serving throughput.
 DSpark's trained `block_size` is its Draft prediction count (gamma); the evaluator requests
 `gamma + 1` SGLang verification tokens, including the Target token. Export preserves the trained

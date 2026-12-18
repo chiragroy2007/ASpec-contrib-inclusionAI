@@ -21,66 +21,53 @@ import pytest
 from aspec.commands.evaluate_draft import summarize
 
 
-def _row(wall_seconds, completion_tokens, verifies):
-    meta_info = {"completion_tokens": completion_tokens}
-    if verifies is not None:
-        meta_info["spec_verify_ct"] = verifies
-    return {"output_ids": [1, 2, 3], "meta_info": meta_info, "wall_seconds": wall_seconds}
+def _row(seconds, tokens, verifies):
+    return {"output_ids": list(range(tokens)), "wall_seconds": seconds,
+            "meta_info": {"completion_tokens": tokens, "spec_verify_ct": verifies}}
 
 
-def _speculative_samples():
-    # Repeat 0 mixes a row with and one without verifier evidence; repeat 2
-    # has one row whose meta_info carries no spec_verify_ct at all.
+def _samples():
     return [
         [_row(2.0, 12, 4), _row(3.0, 8, 2)],
-        [_row(4.0, 20, 5)],
-        [_row(1.0, 9, None), _row(1.0, 6, 3)],
+        [_row(3.0, 12, 6), _row(5.0, 8, 4)],
     ]
 
 
-def _target_only_samples():
-    return [[_row(1.0, 10, None), _row(2.0, 5, None)] for _ in range(3)]
+def test_repeat_acceptance_with_identical_outputs():
+    summary = summarize(_samples(), require_verification=True)
+    assert summary["repeat_verify_counts"] == [6, 10]
+    assert summary["repeat_acceptance_lengths"] == [20 / 6, 20 / 10]
+    assert summary["verify_count"] == 16
+    assert summary["acceptance_length"] == 40 / 16
+    assert summary["repeat_tokens"] == [20, 20]
+    assert summary["repeat_wall_seconds"] == [5.0, 8.0]
+    assert summary["median_wall_seconds"] == 6.5
+    assert summary["repeat_tokens_per_second"] == [4.0, 2.5]
+    json.dumps(summary, allow_nan=False)
 
 
-def test_repeat_verify_counts_sum_missing_keys_as_zero():
-    summary = summarize(_speculative_samples())
-    assert summary["repeat_verify_counts"] == [6, 5, 3]
-    assert summary["verify_count"] == 14
+@pytest.mark.parametrize("count", [None, 0, -1, True, 1.0, "3"])
+def test_rejects_invalid_count_in_otherwise_valid_repeat(count):
+    samples = _samples()
+    samples[1][0]["meta_info"]["spec_verify_ct"] = count
+    with pytest.raises(ValueError, match="repeat 2, request 1"):
+        summarize(samples, require_verification=True)
 
 
-def test_repeat_acceptance_lengths_use_per_repeat_verify_counts():
-    summary = summarize(_speculative_samples())
-    assert summary["repeat_acceptance_lengths"] == [20 / 6, 20 / 5, 15 / 3]
-    assert summary["median_acceptance_length"] == pytest.approx(4.0)
+def test_rejects_missing_count_in_otherwise_valid_repeat():
+    samples = _samples()
+    del samples[1][0]["meta_info"]["spec_verify_ct"]
+    with pytest.raises(ValueError, match="repeat 2, request 1"):
+        summarize(samples, require_verification=True)
 
 
-def test_target_only_run_reports_none_acceptance_without_raising():
-    summary = summarize(_target_only_samples())
-    assert summary["repeat_verify_counts"] == [0, 0, 0]
-    assert summary["repeat_acceptance_lengths"] == [None, None, None]
-    assert summary["median_acceptance_length"] is None
+def test_target_only_run_has_null_acceptance_without_verification():
+    samples = _samples()
+    for repeat in samples:
+        for row in repeat:
+            del row["meta_info"]["spec_verify_ct"]
+    summary = summarize(samples)
+    assert summary["repeat_verify_counts"] == [0, 0]
+    assert summary["repeat_acceptance_lengths"] == [None, None]
     assert summary["acceptance_length"] is None
-
-
-def test_pre_existing_summary_keys_are_unchanged():
-    summary = summarize(_speculative_samples())
-    assert summary["repeat_wall_seconds"] == [5.0, 4.0, 2.0]
-    assert summary["median_wall_seconds"] == 4.0
-    assert summary["repeat_tokens"] == [20, 20, 15]
-    assert summary["repeat_tokens_per_second"] == [4.0, 5.0, 7.5]
-    assert summary["acceptance_length"] == pytest.approx(55 / 14)
-    assert summary["acceptance_convention"] == (
-        "SGLang completion_tokens / spec_verify_ct; includes target tokens")
-
-
-def test_require_verification_still_rejects_zero_verifier_counts():
-    with pytest.raises(ValueError, match="no actual verifier-count evidence"):
-        summarize(_target_only_samples(), require_verification=True)
-    # A run with at least one verifier count still passes the guard.
-    assert summarize(_speculative_samples(), require_verification=True)["verify_count"] == 14
-
-
-def test_summary_serializes_without_nan_for_both_runs():
-    for samples in (_speculative_samples(), _target_only_samples()):
-        serialized = json.dumps(summarize(samples), allow_nan=False)
-        assert "NaN" not in serialized and "Infinity" not in serialized
+    json.dumps(summary, allow_nan=False)
